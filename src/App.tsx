@@ -1,26 +1,207 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { Hash, MessageCircle, Plus, Settings, Search, Send, LogOut, X, Users, Menu, ChevronDown, Sparkles } from 'lucide-react';
-import { supabase, Profile, Channel, Message } from './lib';
+import type { Session } from '@supabase/supabase-js';
+import ConfigMissing from './components/ConfigMissing';
+import AuthScreen from './components/AuthScreen';
+import Sidebar from './components/Sidebar';
+import MessagePane from './components/MessagePane';
+import ChatDialog from './components/ChatDialog';
+import { supabase, Profile, Channel, Message } from './lib/supabase';
+
+type AuthMode = 'login' | 'signup' | 'username';
+type Modal = 'group' | 'dm' | 'settings' | null;
 
 function App() {
- const [session, setSession] = useState<any>(null), [profile, setProfile] = useState<Profile|null>(null), [channels,setChannels]=useState<Channel[]>([]),[active,setActive]=useState<Channel|null>(null),[messages,setMessages]=useState<Message[]>([]),[draft,setDraft]=useState(''),[modal,setModal]=useState<'group'|'dm'|'settings'|null>(null),[authMode,setAuthMode]=useState<'login'|'signup'|'username'>('login'),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[username,setUsername]=useState(''),[displayName,setDisplayName]=useState(''),[authError,setAuthError]=useState(''),[busy,setBusy]=useState(false),[mobileOpen,setMobileOpen]=useState(false),[search,setSearch]=useState('');
- useEffect(()=>{ if(!supabase)return; if(location.pathname==='/auth/callback'){ const code=new URLSearchParams(location.search).get('code'); if(code)void supabase.auth.exchangeCodeForSession(code).then(()=>history.replaceState({},'', '/')); } supabase.auth.getSession().then(({data})=>setSession(data.session)); const {data:{subscription}}=supabase.auth.onAuthStateChange((_e,s)=>setSession(s)); return()=>subscription.unsubscribe(); },[]);
- useEffect(()=>{ if(!supabase||!session)return; void loadProfile(); void loadChannels(); },[session]);
- async function loadProfile(){ if(!supabase)return; const {data}=await supabase.from('profiles').select('*').eq('id',session.user.id).single(); if(data){setProfile(data);setUsername(data.username);setDisplayName(data.display_name);} }
- async function loadChannels(){ if(!supabase)return; const {data}=await supabase.from('channel_members').select('channel:channels(*, channel_members(user_id, profile:profiles(*)))').eq('user_id',session.user.id); const list=(data||[]).map((r:any)=>r.channel).filter(Boolean); setChannels(list); if(list.length&&!active)setActive(list[0]); }
- useEffect(()=>{ if(!supabase||!session||!active)return; const client=supabase; let live=true; client.from('messages').select('*, profile:profiles(*)').eq('channel_id',active.id).order('created_at').then(({data})=>{if(live)setMessages(data||[])}); const ch=client.channel('messages:'+active.id).on('postgres_changes',{event:'*',schema:'public',table:'messages',filter:`channel_id=eq.${active.id}`},()=>{void client.from('messages').select('*, profile:profiles(*)').eq('channel_id',active.id).order('created_at').then(({data})=>live&&setMessages(data||[]));}).subscribe(); return()=>{live=false;void client.removeChannel(ch)}; },[session,active]);
- async function auth(e:FormEvent){e.preventDefault();if(!supabase)return;setBusy(true);setAuthError('');try{if(authMode==='username'){const r=await fetch('/api/auth/username-login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:username.toLowerCase(),password})});const j=await r.json();if(!r.ok)throw new Error(j.error||'Login failed');const {error}=await supabase.auth.setSession(j.session);if(error)throw error;}else if(authMode==='signup'){const {error}=await supabase.auth.signUp({email,password,options:{data:{display_name:email.split('@')[0]}}});if(error)throw error;setAuthError('Account created. Check your email if confirmation is enabled.');}else{const {error}=await supabase.auth.signInWithPassword({email,password});if(error)throw error;}}catch(err:any){setAuthError(err.message||'Something went wrong.')}finally{setBusy(false)}}
- async function google(){if(supabase){const {error}=await supabase.auth.signInWithOAuth({provider:'google',options:{redirectTo:location.origin+'/auth/callback'}});if(error)setAuthError(error.message)}}
- async function send(e:FormEvent){e.preventDefault();if(!supabase||!active||!draft.trim())return;const body=draft.trim();setDraft('');await supabase.from('messages').insert({channel_id:active.id,user_id:session.user.id,body});}
- async function createChannel(e:FormEvent){e.preventDefault();if(!supabase)return;const form=new FormData(e.currentTarget as HTMLFormElement);const name=String(form.get('name')||'').trim();const target=String(form.get('target')||'').trim().replace(/^@/,'').toLowerCase();try{let memberIds=[session.user.id];let channelName=name;if(modal==='dm'){const {data,error}=await supabase.from('profiles').select('id,username,display_name').eq('username',target).single();if(error||!data)throw new Error('No user found with that username.');memberIds.push(data.id);channelName='';}else{const usernames=String(form.get('members')||'').split(',').map(v=>v.trim().replace(/^@/,'').toLowerCase()).filter(Boolean);if(usernames.length){const {data}=await supabase.from('profiles').select('id,username').in('username',usernames);memberIds.push(...(data||[]).map((p:any)=>p.id));}}
- const {data:cid,error:ce}=await supabase.rpc('create_channel',{p_type:modal==='dm'?'dm':'group',p_name:channelName,p_member_ids:[...new Set(memberIds)]});if(ce)throw ce;await loadChannels();setModal(null);setActive(channels.find(c=>c.id===cid)||null);
- }catch(err:any){setAuthError(err.message||'Could not create chat.')}}
- async function saveSettings(e:FormEvent){e.preventDefault();if(!supabase)return;setAuthError('');const normalized=username.trim().toLowerCase();if(!/^[a-z0-9_]{3,20}$/.test(normalized)){setAuthError('Username must be 3–20 characters: letters, numbers, underscores.');return}if(!displayName.trim()||displayName.trim().length>32){setAuthError('Display name must be 1–32 characters.');return}const {error}=await supabase.from('profiles').update({username:normalized,display_name:displayName.trim()}).eq('id',session.user.id);if(error){setAuthError(error.message);return}if(password){const {error:pe}=await supabase.auth.updateUser({password});if(pe){setAuthError(pe.message);return}}setModal(null);void loadProfile();}
- async function logout(){await supabase?.auth.signOut();setProfile(null);setChannels([]);setActive(null)}
- if(!supabase)return <div className="config"><div className="brand"><span className="brand-icon"><MessageCircle/></span><b>simplechat</b></div><h1>Almost there.</h1><p>Add your Supabase project URL and anon key to <code>.env</code>, run the SQL migration, then restart the app.</p></div>;
- if(!session)return <main className="auth-page"><div className="auth-card"><div className="brand"><span className="brand-icon"><MessageCircle/></span><b>simplechat</b></div><div className="welcome"><div className="eyebrow"><Sparkles size={14}/> YOUR PEOPLE, IN ONE PLACE</div><h1>{authMode==='signup'?'Make yourself at home.':'Good to see you.'}</h1><p>Catch up with your classmates and keep the conversation going.</p></div><button className="google" onClick={google}><span className="gmark">G</span> Continue with Google</button><div className="divider"><span>or continue with email</span></div><form onSubmit={auth} className="stack"><label>{authMode==='username'?'Username':'Email address'}<input required value={authMode==='username'?username:email} onChange={e=>authMode==='username'?setUsername(e.target.value):setEmail(e.target.value)} placeholder={authMode==='username'?'your_handle':'you@school.edu'} autoComplete={authMode==='username'?'username':'email'}/></label><label>Password<input required type="password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="At least 6 characters" autoComplete={authMode==='signup'?'new-password':'current-password'}/></label>{authError&&<div className="notice">{authError}</div>}<button className="primary" disabled={busy}>{busy?'Working…':authMode==='signup'?'Create account':'Sign in'}</button></form><div className="auth-links">{authMode==='login'?<><button onClick={()=>{setAuthMode('signup');setAuthError('')}}>Create an account</button><button onClick={()=>{setAuthMode('username');setAuthError('')}}>Use username</button></>:<button onClick={()=>{setAuthMode('login');setAuthError('')}}>Back to sign in</button>}</div><small>By continuing, you agree to keep your class conversations kind.</small></div></main>;
- const groups=channels.filter(c=>c.type==='group'), dms=channels.filter(c=>c.type==='dm');const title=active?.type==='dm'?(active.members||[]).filter(m=>m.user_id!==session.user.id).map(m=>m.profile?.display_name||m.profile?.username).join(', ')||'Direct message':active?.name||'Choose a channel';
- return <div className="app-shell"><aside className={`sidebar ${mobileOpen?'open':''}`}><div className="workspace"><div className="workspace-mark">s</div><span>Study Hall<small>your class space</small></span><ChevronDown size={15}/></div><div className="side-scroll"><div className="side-section"><div className="section-head"><span>GROUP CHANNELS</span><button title="New group" onClick={()=>{setAuthError('');setModal('group')}}><Plus size={16}/></button></div>{groups.map(c=><button key={c.id} className={`nav-item ${active?.id===c.id?'selected':''}`} onClick={()=>{setActive(c);setMobileOpen(false)}}><Hash size={16}/><span>{c.name}</span></button>)}{!groups.length&&<div className="side-empty">Your group chats will show up here.</div>}</div><div className="side-section"><div className="section-head"><span>DIRECT MESSAGES</span><button title="New DM" onClick={()=>{setAuthError('');setModal('dm')}}><Plus size={16}/></button></div><div className="searchbox"><Search size={14}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Find a conversation"/></div>{dms.filter(c=>!search||JSON.stringify(c).toLowerCase().includes(search.toLowerCase())).map(c=>{const peer=(c.members||[]).find(m=>m.user_id!==session.user.id)?.profile;return <button key={c.id} className={`nav-item dm-item ${active?.id===c.id?'selected':''}`} onClick={()=>{setActive(c);setMobileOpen(false)}}><span className="avatar tiny">{(peer?.display_name||peer?.username||'?').slice(0,1).toUpperCase()}</span><span>{peer?.display_name||peer?.username||'Direct message'}</span><i/></button>})}{!dms.length&&<div className="side-empty">Start a conversation with a classmate.</div>}</div></div><div className="user-panel"><div className="avatar">{(profile?.display_name||session.user.email||'U').slice(0,1).toUpperCase()}</div><div className="user-meta"><strong>{profile?.display_name||'Your profile'}</strong><span>@{profile?.username||'loading'}</span></div><button title="Settings" onClick={()=>{setAuthError('');setModal('settings')}}><Settings size={17}/></button><button title="Sign out" onClick={logout}><LogOut size={17}/></button></div></aside><main className="chat"><header className="topbar"><button className="mobile-menu" onClick={()=>setMobileOpen(!mobileOpen)}><Menu size={19}/></button><div className="channel-title">{active?.type==='group'?<Hash size={19}/>:<MessageCircle size={18}/>}<strong>{title}</strong><span className="online-dot"/></div><div className="top-actions"><span className="secure-label"><span className="online-dot"/> Class space</span></div></header>{active?<><div className="messages" key={active.id}>{messages.length===0&&<div className="welcome-channel"><div className="welcome-icon">{active.type==='group'?<Hash/>:<MessageCircle/>}</div><h2>{active.type==='group'?'A fresh start.':'Say hello.'}</h2><p>{active.type==='group'?<>This is the beginning of <b>#{active.name}</b>. Share the first thought.</>:'Every good conversation starts somewhere.'}</p></div>}{messages.map((m,i)=>{const mine=m.user_id===session.user.id;return <article className={`message ${mine?'mine':''}`} key={m.id}><div className="avatar message-avatar">{(m.profile?.display_name||'U').slice(0,1).toUpperCase()}</div><div className="message-content"><div className="message-by"><strong>{mine?'You':m.profile?.display_name||m.profile?.username||'Classmate'}</strong><span>{new Date(m.created_at).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}</span>{i===messages.length-1&&<em>NEW</em>}</div><p>{m.body}</p></div></article>})}</div><div className="composer-wrap"><form className="composer" onSubmit={send}><button type="button" className="composer-plus" onClick={()=>setModal(active.type==='group'?'group':'dm')} title="Start another chat"><Plus size={19}/></button><input value={draft} onChange={e=>setDraft(e.target.value)} placeholder={`Message ${active.type==='group'?'#'+active.name:title}`} aria-label="Message"/><button className="send-button" disabled={!draft.trim()} title="Send message"><Send size={17}/></button></form><div className="composer-hint">Be thoughtful. Your classmates are here.</div></div></>:<div className="no-channel"><div className="welcome-icon"><Users/></div><h2>Your space, your people.</h2><p>Pick a conversation from the sidebar, or start a new one.</p><div><button className="primary" onClick={()=>setModal('group')}><Plus size={16}/> New group chat</button><button className="secondary" onClick={()=>setModal('dm')}><MessageCircle size={16}/> New DM</button></div></div>}<footer className="version">simplechat <span>v1.0.0</span></footer></main>{modal&&<div className="modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&setModal(null)}><section className="modal"><div className="modal-head"><div><h2>{modal==='group'?'Bring people together':modal==='dm'?'Find your classmate':'Your profile'}</h2><p>{modal==='settings'?'Make your name yours and manage sign-in.':modal==='dm'?'Look up a classmate by their username.':'Start a new place to chat.'}</p></div><button className="icon-btn" onClick={()=>setModal(null)}><X size={18}/></button></div>{modal==='settings'?<form className="stack" onSubmit={saveSettings}><label>Username<input required value={username} onChange={e=>setUsername(e.target.value)} maxLength={20}/><small>Letters, numbers, and underscores · 3–20 characters</small></label><label>Display name<input required value={displayName} onChange={e=>setDisplayName(e.target.value)} maxLength={32}/><small>Shown to people in your chats</small></label><div className="form-rule"/><div className="setting-note">Set a password to sign in with your username on future visits.</div><label>New password<input type="password" value={password} onChange={e=>setPassword(e.target.value)} minLength={6} placeholder="Leave blank to keep current password"/></label>{authError&&<div className="notice">{authError}</div>}<div className="modal-actions"><button type="button" className="secondary" onClick={()=>setModal(null)}>Cancel</button><button className="primary">Save changes</button></div><div className="modal-version">SimpleChat v1.0.0</div></form>:<form className="stack" onSubmit={createChannel}><label>{modal==='dm'?'Classmate username':'Group name'}<input name={modal==='dm'?'target':'name'} required placeholder={modal==='dm'?'e.g. alex_2':'e.g. Biology study group'} autoFocus/></label>{modal==='group'&&<label>Invite by username <span className="optional">optional</span><input name="members" placeholder="@alex, @sam, @jordan"/><small>Separate usernames with commas.</small></label>}{authError&&<div className="notice">{authError}</div>}<div className="modal-actions"><button type="button" className="secondary" onClick={()=>setModal(null)}>Cancel</button><button className="primary">{modal==='dm'?'Start conversation':'Create group'}</button></div></form>}</section></div>}</div>
-}
-export default App;
+  const [session, setSession] = useState<Session | null>(null);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [channels, setChannels] = useState<Channel[]>([]);
+  const [active, setActive] = useState<Channel | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [draft, setDraft] = useState('');
+  const [modal, setModal] = useState<Modal>(null);
+  const [authMode, setAuthMode] = useState<AuthMode>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [username, setUsername] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [search, setSearch] = useState('');
 
+  useEffect(() => {
+    if (!supabase) return;
+    if (location.pathname === '/auth/callback') {
+      const code = new URLSearchParams(location.search).get('code');
+      if (code) void supabase.auth.exchangeCodeForSession(code).then(() => history.replaceState({}, '', '/'));
+    }
+    void supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => setSession(nextSession));
+    return () => subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!supabase || !session) return;
+    void loadProfile();
+    void loadChannels();
+  }, [session]);
+
+  async function loadProfile() {
+    if (!supabase || !session) return;
+    const { data } = await supabase.from('profiles').select('*').eq('id', session.user.id).single();
+    if (data) {
+      setProfile(data);
+      setUsername(data.username);
+      setDisplayName(data.display_name);
+    }
+  }
+
+  async function loadChannels() {
+    if (!supabase || !session) return;
+    const { data } = await supabase.from('channel_members').select('channel:channels(*, channel_members(user_id, profile:profiles(*)))').eq('user_id', session.user.id);
+    const list = (data || []).map((row: any) => row.channel).filter(Boolean);
+    setChannels(list);
+    if (list.length && !active) setActive(list[0]);
+  }
+
+  useEffect(() => {
+    if (!supabase || !session || !active) return;
+    const client = supabase;
+    let live = true;
+    void client.from('messages').select('*, profile:profiles(*)').eq('channel_id', active.id).order('created_at').then(({ data }) => {
+      if (live) setMessages(data || []);
+    });
+    const channel = client.channel('messages:' + active.id).on('postgres_changes', {
+      event: '*', schema: 'public', table: 'messages', filter: `channel_id=eq.${active.id}`,
+    }, () => {
+      void client.from('messages').select('*, profile:profiles(*)').eq('channel_id', active.id).order('created_at').then(({ data }) => {
+        if (live) setMessages(data || []);
+      });
+    }).subscribe();
+    return () => { live = false; void client.removeChannel(channel); };
+  }, [session, active]);
+
+  async function auth(event: FormEvent) {
+    event.preventDefault();
+    if (!supabase) return;
+    setBusy(true);
+    setAuthError('');
+    try {
+      if (authMode === 'username') {
+        const response = await fetch('/api/auth/username-login', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ username: username.toLowerCase(), password }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Login failed');
+        const { error } = await supabase.auth.setSession(result.session);
+        if (error) throw error;
+      } else if (authMode === 'signup') {
+        const { error } = await supabase.auth.signUp({ email, password, options: { data: { display_name: email.split('@')[0] } } });
+        if (error) throw error;
+        setAuthError('Account created. Check your email if confirmation is enabled.');
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+      }
+    } catch (error: unknown) {
+      setAuthError(error instanceof Error ? error.message : 'Something went wrong.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function google() {
+    if (!supabase) return;
+    const { error } = await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + '/auth/callback' } });
+    if (error) setAuthError(error.message);
+  }
+
+  async function send(event: FormEvent) {
+    event.preventDefault();
+    if (!supabase || !active || !session || !draft.trim()) return;
+    const body = draft.trim();
+    setDraft('');
+    await supabase.from('messages').insert({ channel_id: active.id, user_id: session.user.id, body });
+  }
+
+  async function createChannel(event: FormEvent) {
+    event.preventDefault();
+    if (!supabase || !session || !modal) return;
+    const form = new FormData(event.currentTarget as HTMLFormElement);
+    const name = String(form.get('name') || '').trim();
+    const target = String(form.get('target') || '').trim().replace(/^@/, '').toLowerCase();
+    try {
+      let memberIds = [session.user.id];
+      let channelName = name;
+      if (modal === 'dm') {
+        const { data, error } = await supabase.from('profiles').select('id,username,display_name').eq('username', target).single();
+        if (error || !data) throw new Error('No user found with that username.');
+        memberIds.push(data.id);
+        channelName = '';
+      } else {
+        const usernames = String(form.get('members') || '').split(',').map(value => value.trim().replace(/^@/, '').toLowerCase()).filter(Boolean);
+        if (usernames.length) {
+          const { data } = await supabase.from('profiles').select('id,username').in('username', usernames);
+          memberIds.push(...(data || []).map(person => person.id));
+        }
+      }
+      const { data: channelId, error } = await supabase.rpc('create_channel', {
+        p_type: modal === 'dm' ? 'dm' : 'group', p_name: channelName, p_member_ids: [...new Set(memberIds)],
+      });
+      if (error) throw error;
+      await loadChannels();
+      setModal(null);
+      setActive(channels.find(channel => channel.id === channelId) || null);
+    } catch (error: unknown) {
+      setAuthError(error instanceof Error ? error.message : 'Could not create chat.');
+    }
+  }
+
+  async function saveSettings(event: FormEvent) {
+    event.preventDefault();
+    if (!supabase || !session) return;
+    setAuthError('');
+    const normalized = username.trim().toLowerCase();
+    if (!/^[a-z0-9_]{3,20}$/.test(normalized)) {
+      setAuthError('Username must be 3–20 characters: letters, numbers, underscores.');
+      return;
+    }
+    if (!displayName.trim() || displayName.trim().length > 32) {
+      setAuthError('Display name must be 1–32 characters.');
+      return;
+    }
+    const { error } = await supabase.from('profiles').update({ username: normalized, display_name: displayName.trim() }).eq('id', session.user.id);
+    if (error) { setAuthError(error.message); return; }
+    if (password) {
+      const { error: passwordError } = await supabase.auth.updateUser({ password });
+      if (passwordError) { setAuthError(passwordError.message); return; }
+    }
+    setModal(null);
+    void loadProfile();
+  }
+
+  async function logout() {
+    await supabase?.auth.signOut();
+    setProfile(null);
+    setChannels([]);
+    setActive(null);
+  }
+
+  if (!supabase) return <ConfigMissing />;
+  if (!session) return <AuthScreen authMode={authMode} setAuthMode={setAuthMode} email={email} setEmail={setEmail} username={username} setUsername={setUsername} password={password} setPassword={setPassword} authError={authError} busy={busy} onSubmit={auth} onGoogle={google} clearError={() => setAuthError('')} />;
+
+  const groups = channels.filter(channel => channel.type === 'group');
+  const dms = channels.filter(channel => channel.type === 'dm');
+  const title = active?.type === 'dm'
+    ? (active.members || []).filter(member => member.user_id !== session.user.id).map(member => member.profile?.display_name || member.profile?.username).join(', ') || 'Direct message'
+    : active?.name || 'Choose a channel';
+  const openModal = (nextModal: Modal) => setModal(nextModal);
+
+  return <div className="app-shell">
+    <Sidebar groups={groups} dms={dms} active={active} profile={profile} userId={session.user.id} email={session.user.email} search={search} setSearch={setSearch} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} onSelect={setActive} onOpenModal={openModal} onLogout={logout} clearError={() => setAuthError('')} />
+    <MessagePane active={active} title={title} messages={messages} currentUserId={session.user.id} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} draft={draft} setDraft={setDraft} onSend={send} onNewChat={() => setModal(active?.type === 'group' ? 'group' : 'dm')} onNewGroup={() => setModal('group')} onNewDm={() => setModal('dm')} />
+    {modal && <ChatDialog modal={modal} setModal={setModal} username={username} setUsername={setUsername} displayName={displayName} setDisplayName={setDisplayName} password={password} setPassword={setPassword} authError={authError} onSaveSettings={saveSettings} onCreateChannel={createChannel} />}
+  </div>;
+}
+
+export default App;

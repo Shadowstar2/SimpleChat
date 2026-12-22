@@ -1,5 +1,6 @@
 import { FormEvent } from 'react';
-import { MessageCircle, Sparkles } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
+import Brand from './Brand';
 
 type AuthMode = 'login' | 'signup' | 'username';
 type AuthScreenProps = {
@@ -22,7 +23,7 @@ export default function AuthScreen({ authMode, setAuthMode, email, setEmail, use
   return (
     <main className="auth-page">
       <div className="auth-card">
-        <div className="brand"><span className="brand-icon"><MessageCircle /></span><b>simplechat</b></div>
+        <div className="brand"><Brand className="brand-logo" /><b>simplechat</b></div>
         <div className="welcome">
           <div className="eyebrow"><Sparkles size={14} /> YOUR PEOPLE, IN ONE PLACE</div>
           <h1>{authMode === 'signup' ? 'Make yourself at home.' : 'Good to see you.'}</h1>
@@ -49,3 +50,4 @@ export default function AuthScreen({ authMode, setAuthMode, email, setEmail, use
     </main>
   );
 }
+

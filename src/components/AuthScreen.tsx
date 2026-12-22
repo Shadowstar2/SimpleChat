@@ -33,7 +33,7 @@ export default function AuthScreen({ authMode, setAuthMode, email, setEmail, use
         <div className="divider"><span>or continue with email</span></div>
         <form onSubmit={onSubmit} className="stack">
           <label>{authMode === 'username' ? 'Username' : 'Email address'}
-            <input required value={authMode === 'username' ? username : email} onChange={event => authMode === 'username' ? setUsername(event.target.value) : setEmail(event.target.value)} placeholder={authMode === 'username' ? 'your_handle' : 'you@school.edu'} autoComplete={authMode === 'username' ? 'username' : 'email'} />
+            <input required value={authMode === 'username' ? username : email} onChange={event => authMode === 'username' ? setUsername(event.target.value) : setEmail(event.target.value)} placeholder={authMode === 'username' ? 'your_handle' : 'you@gmail.com'} autoComplete={authMode === 'username' ? 'username' : 'email'} />
           </label>
           <label>Password<input required type="password" value={password} onChange={event => setPassword(event.target.value)} placeholder="At least 6 characters" autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'} /></label>
           {authError && <div className="notice">{authError}</div>}
@@ -50,4 +50,5 @@ export default function AuthScreen({ authMode, setAuthMode, email, setEmail, use
     </main>
   );
 }
+
 

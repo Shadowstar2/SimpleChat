@@ -30,12 +30,41 @@ function App() {
 
   useEffect(() => {
     if (!supabase) return;
-    if (location.pathname === '/auth/callback') {
-      const code = new URLSearchParams(location.search).get('code');
-      if (code) void supabase.auth.exchangeCodeForSession(code).then(() => history.replaceState({}, '', '/'));
+
+    const cleanAuthUrl = () => window.history.replaceState(
+      {},
+      document.title,
+      window.location.pathname === '/auth/callback' ? '/' : window.location.pathname,
+    );
+    const callbackPath = window.location.pathname === '/auth/callback';
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const hasOAuthReturn = callbackPath
+      || searchParams.has('code')
+      || searchParams.has('error')
+      || hashParams.has('access_token')
+      || hashParams.has('refresh_token')
+      || hashParams.has('error')
+      || window.location.href.endsWith('#');
+
+    if (callbackPath) {
+      const code = searchParams.get('code');
+      cleanAuthUrl();
+      if (code) {
+        void supabase.auth.exchangeCodeForSession(code).then(({ data }) => setSession(data.session));
+      }
+    } else if (searchParams.has('error') || hashParams.has('error')) {
+      cleanAuthUrl();
     }
-    void supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => setSession(nextSession));
+
+    void supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      if (hasOAuthReturn) cleanAuthUrl();
+    });
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+      if (nextSession && hasOAuthReturn) cleanAuthUrl();
+    });
     return () => subscription.unsubscribe();
   }, []);
 
@@ -112,7 +141,7 @@ function App() {
 
   async function google() {
     if (!supabase) return;
-    const { error } = await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + '/auth/callback' } });
+    const { error } = await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: window.location.origin } });
     if (error) setAuthError(error.message);
   }
 

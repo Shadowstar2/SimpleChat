@@ -10,6 +10,17 @@ import { supabase, Profile, Conversation, Message } from './lib/supabase';
 type AuthMode = 'login' | 'signup' | 'username';
 type Modal = 'group' | 'dm' | 'settings' | null;
 
+function formatSupabaseError(error: unknown): string {
+  if (typeof error !== 'object' || error === null) return String(error);
+  const detail = error as { message?: unknown; code?: unknown; details?: unknown };
+  const parts = [
+    typeof detail.message === 'string' ? detail.message : String(error),
+    detail.code ? `Code: ${String(detail.code)}` : null,
+    detail.details ? `Details: ${String(detail.details)}` : null,
+  ];
+  return parts.filter(Boolean).join(' · ');
+}
+
 function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -221,7 +232,7 @@ function App() {
       setActive(list.find(conversation => conversation.id === conversationId) || null);
     } catch (error: unknown) {
       console.error('Failed to create conversation', error);
-      setAuthError(error instanceof Error ? error.message : (typeof error === 'object' && error && 'message' in error ? String(error.message) : String(error)));
+      setAuthError(formatSupabaseError(error));
     }
   }
 
@@ -235,7 +246,7 @@ function App() {
       setActive(nextConversations[0] || null);
     } catch (error: unknown) {
       console.error('Failed to leave conversation', error);
-      setChatError(error instanceof Error ? error.message : (typeof error === 'object' && error && 'message' in error ? String(error.message) : String(error)));
+      setChatError(formatSupabaseError(error));
     }
   }
 

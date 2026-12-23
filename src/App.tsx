@@ -190,11 +190,14 @@ function App() {
       const syntheticEmail = `${normalizedUsername}@users.simplechat.app`;
 
       if (authMode === 'signup') {
-        const escapedUsername = normalizedUsername.replace(/[\\%_]/g, '\\$&');
-        const { data: existingProfile, error: profileLookupError } = await supabase.from('profiles')
-          .select('id').ilike('username', escapedUsername).limit(1).maybeSingle();
-        if (profileLookupError) throw profileLookupError;
-        if (existingProfile) throw new Error('That username is already taken. Choose another username.');
+        const { data: isUsernameAvailable, error: availabilityError } = await supabase.rpc('is_username_available', {
+          p_username: normalizedUsername,
+        });
+        if (availabilityError) {
+          console.error('Username availability RPC failed', availabilityError);
+          throw new Error(availabilityError.message);
+        }
+        if (isUsernameAvailable !== true) throw new Error('That username is already taken. Choose another username.');
 
         const signupEmail = email.trim() || syntheticEmail;
         const { data, error } = await supabase.auth.signUp({

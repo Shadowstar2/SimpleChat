@@ -7,7 +7,7 @@ import MessagePane from './components/MessagePane';
 import ChatDialog from './components/ChatDialog';
 import { supabase, Profile, Conversation, Message } from './lib/supabase';
 
-type AuthMode = 'login' | 'signup' | 'username';
+type AuthMode = 'login' | 'signup';
 type Modal = 'group' | 'dm' | 'settings' | null;
 
 function formatSupabaseError(error: unknown): string {
@@ -82,8 +82,16 @@ function App() {
 
   useEffect(() => {
     if (!supabase || !session) return;
-    void loadProfile();
-    void loadConversations();
+    const metadataUsername = session.user.user_metadata?.username;
+    const normalizedUsername = typeof metadataUsername === 'string' ? metadataUsername.trim().toLowerCase() : '';
+    void (async () => {
+      if (/^[a-z0-9_]{3,20}$/.test(normalizedUsername)) {
+        const { error } = await supabase.from('profiles').update({ username: normalizedUsername, updated_at: new Date().toISOString() }).eq('id', session.user.id);
+        if (error) console.error('Failed to sync the signup username to the profile', error);
+      }
+      await loadProfile();
+      await loadConversations();
+    })();
   }, [session]);
 
   async function loadProfile() {
@@ -158,25 +166,55 @@ function App() {
     setBusy(true);
     setAuthError('');
     try {
-      if (authMode === 'username') {
-        const response = await fetch('/api/auth/username-login', {
+      const normalizedUsername = username.trim().toLowerCase();
+      if (!/^[a-z0-9_]{3,20}$/.test(normalizedUsername)) {
+        throw new Error('Username must be 3–20 characters and use only lowercase letters, numbers, or underscores.');
+      }
+      setUsername(normalizedUsername);
+      const syntheticEmail = `${normalizedUsername}@users.simplechat.local`;
+
+      if (authMode === 'signup') {
+        const availabilityResponse = await fetch('/api/auth/username-available', {
           method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ username: username.toLowerCase(), password }),
+          body: JSON.stringify({ username: normalizedUsername }),
         });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || 'Login failed');
-        const { error } = await supabase.auth.setSession(result.session);
+        const availability = await availabilityResponse.json().catch(() => ({})) as { available?: boolean; error?: string };
+        if (!availabilityResponse.ok) throw new Error(availability.error || 'Unable to check username availability.');
+        if (!availability.available) throw new Error('That username is already taken. Choose another username.');
+
+        const signupEmail = email.trim() || syntheticEmail;
+        const { data, error } = await supabase.auth.signUp({
+          email: signupEmail,
+          password,
+          options: { data: { username: normalizedUsername, display_name: normalizedUsername } },
+        });
         if (error) throw error;
-      } else if (authMode === 'signup') {
-        const { error } = await supabase.auth.signUp({ email, password, options: { data: { display_name: email.split('@')[0] } } });
-        if (error) throw error;
-        setAuthError('Account created. Check your email if confirmation is enabled.');
+        if (!data.session) {
+          setAuthError(email.trim()
+            ? 'Account created. Check your email to confirm your account.'
+            : 'Account created, but Supabase email confirmation is enabled. Turn off email confirmations to use username-only signup, or add a real email address.');
+        }
       } else {
-        const { error } = await supabase.auth.signInWithPassword({ email, password });
-        if (error) throw error;
+        if (email.trim()) {
+          const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+          if (error) throw error;
+        } else {
+          const { error: syntheticLoginError } = await supabase.auth.signInWithPassword({ email: syntheticEmail, password });
+          if (syntheticLoginError) {
+            if (syntheticLoginError.code === 'email_not_confirmed') throw syntheticLoginError;
+            const response = await fetch('/api/auth/username-login', {
+              method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ username: normalizedUsername, password }),
+            });
+            const result = await response.json().catch(() => ({})) as { error?: string; session?: Parameters<typeof supabase.auth.setSession>[0] };
+            if (!response.ok || !result.session) throw new Error(result.error || syntheticLoginError.message);
+            const { error } = await supabase.auth.setSession(result.session);
+            if (error) throw error;
+          }
+        }
       }
     } catch (error: unknown) {
-      setAuthError(error instanceof Error ? error.message : 'Something went wrong.');
+      setAuthError(formatSupabaseError(error));
     } finally {
       setBusy(false);
     }
@@ -289,9 +327,15 @@ function App() {
     ? (active.members || []).filter(member => member.user_id !== session.user.id).map(member => member.profile?.display_name || member.profile?.username).join(', ') || 'Direct message'
     : active?.name || 'Choose a channel';
   const openModal = (nextModal: Modal) => setModal(nextModal);
+  const goHome = () => {
+    setActive(null);
+    setMessages([]);
+    setChatError('');
+    setMobileOpen(false);
+  };
 
   return <div className="app-shell">
-    <Sidebar groups={groups} dms={dms} active={active} profile={profile} userId={session.user.id} email={session.user.email} search={search} setSearch={setSearch} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} onSelect={setActive} onOpenModal={openModal} onLogout={logout} clearError={() => setAuthError('')} />
+    <Sidebar groups={groups} dms={dms} active={active} profile={profile} userId={session.user.id} email={session.user.email} search={search} setSearch={setSearch} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} onSelect={setActive} onHome={goHome} onOpenModal={openModal} onLogout={logout} clearError={() => setAuthError('')} />
     <MessagePane active={active} title={title} messages={messages} currentUserId={session.user.id} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} draft={draft} setDraft={setDraft} onSend={send} onNewChat={() => setModal(active?.is_group ? 'group' : 'dm')} onNewGroup={() => setModal('group')} onNewDm={() => setModal('dm')} onLeaveGroup={leaveConversation} chatError={chatError} />
     {modal && <ChatDialog modal={modal} setModal={setModal} username={username} setUsername={setUsername} displayName={displayName} setDisplayName={setDisplayName} password={password} setPassword={setPassword} authError={authError} onSaveSettings={saveSettings} onCreateConversation={createConversation} />}
   </div>;

@@ -16,3 +16,5 @@ Set the production `SUPABASE_URL` Worker variable and `SUPABASE_SERVICE_ROLE_KEY
 ## Notes
 
 Google and email/password accounts can set or change a password under profile settings, then use username/password login. The Worker resolves usernames through a service-role-only RPC and never returns account emails to the browser. Email confirmation behavior follows the Supabase project’s Auth settings. Voice calling and role-management UI are outside v1.0.0.
+
+Username-only signup uses a deterministic address (`<username>@users.simplechat.local`) and requires Supabase email confirmations to be disabled because that address cannot receive mail. Users may provide a real email for standard Supabase confirmation. Username-only sign-in first tries the deterministic address, then uses the Worker lookup for accounts created with a real email.

@@ -30,7 +30,7 @@ function App() {
   const [chatError, setChatError] = useState('');
   const [draft, setDraft] = useState('');
   const [modal, setModal] = useState<Modal>(null);
-  const [authMode, setAuthMode] = useState<AuthMode>('login');
+  const [authMode, setAuthMode] = useState<AuthMode>(() => window.location.pathname === '/register' ? 'signup' : 'login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [username, setUsername] = useState('');
@@ -79,6 +79,22 @@ function App() {
     });
     return () => subscription.unsubscribe();
   }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (window.location.pathname === '/login') setAuthMode('login');
+      if (window.location.pathname === '/register') setAuthMode('signup');
+      if (window.location.pathname === '/') setAuthMode('login');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (session && (window.location.pathname === '/login' || window.location.pathname === '/register')) {
+      window.history.replaceState({}, document.title, '/');
+    }
+  }, [session]);
 
   useEffect(() => {
     if (!supabase || !session) return;
@@ -174,13 +190,11 @@ function App() {
       const syntheticEmail = `${normalizedUsername}@users.simplechat.app`;
 
       if (authMode === 'signup') {
-        const availabilityResponse = await fetch('/api/auth/username-available', {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ username: normalizedUsername }),
-        });
-        const availability = await availabilityResponse.json().catch(() => ({})) as { available?: boolean; error?: string };
-        if (!availabilityResponse.ok) throw new Error(availability.error || 'Unable to check username availability.');
-        if (!availability.available) throw new Error('That username is already taken. Choose another username.');
+        const escapedUsername = normalizedUsername.replace(/[\\%_]/g, '\\$&');
+        const { data: existingProfile, error: profileLookupError } = await supabase.from('profiles')
+          .select('id').ilike('username', escapedUsername).limit(1).maybeSingle();
+        if (profileLookupError) throw profileLookupError;
+        if (existingProfile) throw new Error('That username is already taken. Choose another username.');
 
         const signupEmail = email.trim() || syntheticEmail;
         const { data, error } = await supabase.auth.signUp({
@@ -320,7 +334,7 @@ function App() {
   }
 
   if (!supabase) return <ConfigMissing />;
-  if (!session) return <AuthScreen authMode={authMode} setAuthMode={setAuthMode} email={email} setEmail={setEmail} username={username} setUsername={setUsername} password={password} setPassword={setPassword} authError={authError} busy={busy} onSubmit={auth} onGoogle={google} clearError={() => setAuthError('')} />;
+  if (!session) return <AuthScreen authMode={authMode} setAuthMode={changeAuthMode} email={email} setEmail={setEmail} username={username} setUsername={setUsername} password={password} setPassword={setPassword} authError={authError} busy={busy} onSubmit={auth} onGoogle={google} clearError={() => setAuthError('')} />;
 
   const groups = conversations.filter(conversation => conversation.is_group);
   const dms = conversations.filter(conversation => !conversation.is_group);
@@ -328,6 +342,11 @@ function App() {
     ? (active.members || []).filter(member => member.user_id !== session.user.id).map(member => member.profile?.display_name || member.profile?.username).join(', ') || 'Direct message'
     : active?.name || 'Choose a channel';
   const openModal = (nextModal: Modal) => setModal(nextModal);
+  function changeAuthMode(mode: AuthMode) {
+    setAuthMode(mode);
+    window.history.pushState({}, document.title, mode === 'signup' ? '/register' : '/login');
+    setAuthError('');
+  }
   const goHome = () => {
     setActive(null);
     setMessages([]);
@@ -343,4 +362,5 @@ function App() {
 }
 
 export default App;
+
 

@@ -1,5 +1,6 @@
 export interface Env {
-  SUPABASE_URL: string;
+  SUPABASE_URL?: string;
+  VITE_SUPABASE_URL?: string;
   SUPABASE_SERVICE_ROLE_KEY: string;
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
@@ -37,35 +38,15 @@ export default {
     } });
     if (url.pathname === '/api/health') return json({ ok: true, version: '1.0.0' });
 
-    if (url.pathname === '/api/auth/username-available' && request.method === 'POST') {
-      try {
-        const body = await request.json() as { username?: string };
-        const username = body.username?.trim().toLowerCase() || '';
-        if (!/^[a-z0-9_]{3,20}$/.test(username)) return json({ error: 'Enter a valid username.' }, 400);
-        const response = await fetch(
-          `${env.SUPABASE_URL}/rest/v1/profiles?select=id&username=eq.${encodeURIComponent(username)}&limit=1`,
-          { headers: serviceHeaders(env) },
-        );
-        if (!response.ok) {
-          const message = await responseError(response, 'Supabase username lookup failed');
-          console.error('Supabase username availability lookup failed', message);
-          return json({ error: message }, 503);
-        }
-        const matches = await response.json() as Array<{ id: string }>;
-        return json({ available: matches.length === 0 });
-      } catch (error) {
-        console.error('Username availability request failed', error);
-        return json({ error: error instanceof Error ? error.message : String(error) }, 400);
-      }
-    }
-
     if (url.pathname === '/api/auth/username-login' && request.method === 'POST') {
       try {
         const body = await request.json() as { username?: string; password?: string };
         const username = body.username?.trim().toLowerCase() || '';
         const password = body.password || '';
         if (!/^[a-z0-9_]{3,20}$/.test(username) || !password) return json({ error: 'Enter a valid username and password.' }, 400);
-        const lookup = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/lookup_auth_email`, {
+        const supabaseUrl = env.SUPABASE_URL || env.VITE_SUPABASE_URL;
+        if (!supabaseUrl) return json({ error: 'The Worker is missing SUPABASE_URL configuration.' }, 503);
+        const lookup = await fetch(`${supabaseUrl}/rest/v1/rpc/lookup_auth_email`, {
           method: 'POST',
           headers: { ...serviceHeaders(env), 'content-type': 'application/json' },
           body: JSON.stringify({ p_username: username }),
@@ -77,7 +58,7 @@ export default {
         }
         const email = await lookup.json() as string | null;
         if (!email) return json({ error: 'No account found. If you signed up with Google, set a password in Settings first.' }, 401);
-        const response = await fetch(`${env.SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+        const response = await fetch(`${supabaseUrl}/auth/v1/token?grant_type=password`, {
           method: 'POST',
           headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, 'content-type': 'application/json' },
           body: JSON.stringify({ email, password }),

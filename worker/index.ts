@@ -4,6 +4,8 @@ export interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
 
+type SupabaseErrorResponse = { message?: string; details?: string; error_description?: string; msg?: string };
+
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
   status,
   headers: {
@@ -19,6 +21,11 @@ const serviceHeaders = (env: Env) => ({
   apikey: env.SUPABASE_SERVICE_ROLE_KEY,
   authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
 });
+
+async function responseError(response: Response, fallback: string): Promise<string> {
+  const data = await response.json().catch(() => ({})) as SupabaseErrorResponse;
+  return data.message || data.details || data.error_description || data.msg || `${fallback} (${response.status}).`;
+}
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -39,11 +46,16 @@ export default {
           `${env.SUPABASE_URL}/rest/v1/profiles?select=id&username=eq.${encodeURIComponent(username)}&limit=1`,
           { headers: serviceHeaders(env) },
         );
-        if (!response.ok) return json({ error: 'Unable to check username availability.' }, 503);
+        if (!response.ok) {
+          const message = await responseError(response, 'Supabase username lookup failed');
+          console.error('Supabase username availability lookup failed', message);
+          return json({ error: message }, 503);
+        }
         const matches = await response.json() as Array<{ id: string }>;
         return json({ available: matches.length === 0 });
-      } catch {
-        return json({ error: 'Invalid request.' }, 400);
+      } catch (error) {
+        console.error('Username availability request failed', error);
+        return json({ error: error instanceof Error ? error.message : String(error) }, 400);
       }
     }
 
@@ -58,7 +70,11 @@ export default {
           headers: { ...serviceHeaders(env), 'content-type': 'application/json' },
           body: JSON.stringify({ p_username: username }),
         });
-        if (!lookup.ok) return json({ error: 'Unable to sign in right now.' }, 503);
+        if (!lookup.ok) {
+          const message = await responseError(lookup, 'Supabase username lookup failed');
+          console.error('Supabase username login lookup failed', message);
+          return json({ error: message }, 503);
+        }
         const email = await lookup.json() as string | null;
         if (!email) return json({ error: 'No account found. If you signed up with Google, set a password in Settings first.' }, 401);
         const response = await fetch(`${env.SUPABASE_URL}/auth/v1/token?grant_type=password`, {
@@ -67,7 +83,11 @@ export default {
           body: JSON.stringify({ email, password }),
         });
         const data = await response.json() as any;
-        if (!response.ok) return json({ error: 'Invalid username or password.' }, 401);
+        if (!response.ok) {
+          const message = data.error_description || data.msg || data.message || 'Invalid username or password.';
+          console.error('Supabase password sign-in failed', data);
+          return json({ error: message }, 401);
+        }
         return json({ session: {
           access_token: data.access_token,
           refresh_token: data.refresh_token,
@@ -76,8 +96,9 @@ export default {
           token_type: data.token_type,
           user: data.user,
         } });
-      } catch {
-        return json({ error: 'Invalid request.' }, 400);
+      } catch (error) {
+        console.error('Username login request failed', error);
+        return json({ error: error instanceof Error ? error.message : String(error) }, 400);
       }
     }
 

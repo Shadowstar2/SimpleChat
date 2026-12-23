@@ -171,7 +171,7 @@ function App() {
         throw new Error('Username must be 3–20 characters and use only lowercase letters, numbers, or underscores.');
       }
       setUsername(normalizedUsername);
-      const syntheticEmail = `${normalizedUsername}@users.simplechat.local`;
+      const syntheticEmail = `${normalizedUsername}@users.simplechat.app`;
 
       if (authMode === 'signup') {
         const availabilityResponse = await fetch('/api/auth/username-available', {
@@ -214,6 +214,7 @@ function App() {
         }
       }
     } catch (error: unknown) {
+      console.error('SimpleChat authentication failed', error);
       setAuthError(formatSupabaseError(error));
     } finally {
       setBusy(false);

@@ -5,7 +5,7 @@ import AuthScreen from './components/AuthScreen';
 import Sidebar from './components/Sidebar';
 import MessagePane from './components/MessagePane';
 import ChatDialog from './components/ChatDialog';
-import { supabase, Profile, Channel, Message } from './lib/supabase';
+import { supabase, Profile, Conversation, Message } from './lib/supabase';
 
 type AuthMode = 'login' | 'signup' | 'username';
 type Modal = 'group' | 'dm' | 'settings' | null;
@@ -13,9 +13,10 @@ type Modal = 'group' | 'dm' | 'settings' | null;
 function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
-  const [channels, setChannels] = useState<Channel[]>([]);
-  const [active, setActive] = useState<Channel | null>(null);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [active, setActive] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [chatError, setChatError] = useState('');
   const [draft, setDraft] = useState('');
   const [modal, setModal] = useState<Modal>(null);
   const [authMode, setAuthMode] = useState<AuthMode>('login');
@@ -71,12 +72,12 @@ function App() {
   useEffect(() => {
     if (!supabase || !session) return;
     void loadProfile();
-    void loadChannels();
+    void loadConversations();
   }, [session]);
 
   async function loadProfile() {
     if (!supabase || !session) return;
-    const { data } = await supabase.from('profiles').select('*').eq('id', session.user.id).single();
+    const { data } = await supabase.from('profiles').select('id,username,display_name,updated_at').eq('id', session.user.id).single();
     if (data) {
       setProfile(data);
       setUsername(data.username);
@@ -84,27 +85,58 @@ function App() {
     }
   }
 
-  async function loadChannels() {
-    if (!supabase || !session) return;
-    const { data } = await supabase.from('channel_members').select('channel:channels(*, channel_members(user_id, profile:profiles(*)))').eq('user_id', session.user.id);
-    const list = (data || []).map((row: any) => row.channel).filter(Boolean);
-    setChannels(list);
+  async function loadConversations(): Promise<Conversation[]> {
+    if (!supabase || !session) return [];
+    const { data, error } = await supabase.from('conversation_members')
+      .select('conversation:conversations(id,is_group,name,created_by,created_at,members:conversation_members(user_id))')
+      .eq('user_id', session.user.id);
+    if (error) {
+      console.error('Failed to load conversations', error);
+      return [];
+    }
+    const conversationsWithoutProfiles = (data || []).map((row: any) => row.conversation).filter(Boolean) as Conversation[];
+    const memberIds = [...new Set(conversationsWithoutProfiles.flatMap(conversation => (conversation.members || []).map(member => member.user_id)))];
+    const { data: profiles, error: profilesError } = memberIds.length
+      ? await supabase.from('profiles').select('id,username,display_name,updated_at').in('id', memberIds)
+      : { data: [], error: null };
+    if (profilesError) console.error('Failed to load conversation profiles', profilesError);
+    const profileById = new Map((profiles || []).map(profile => [profile.id, profile as Profile]));
+    const list = conversationsWithoutProfiles.map(conversation => ({
+      ...conversation,
+      members: (conversation.members || []).map(member => ({ ...member, profile: profileById.get(member.user_id) || null })),
+    }));
+    setConversations(list);
     if (list.length && !active) setActive(list[0]);
+    return list;
+  }
+
+  async function loadMessages(conversationId: string, isLive: () => boolean = () => true) {
+    if (!supabase) return;
+    const { data, error } = await supabase.from('messages')
+      .select('id,conversation_id,sender_id,body,created_at')
+      .eq('conversation_id', conversationId).order('created_at');
+    if (error) {
+      console.error('Failed to load messages', error);
+      return;
+    }
+    const senderIds = [...new Set((data || []).map(message => message.sender_id))];
+    const { data: profiles, error: profilesError } = senderIds.length
+      ? await supabase.from('profiles').select('id,username,display_name,updated_at').in('id', senderIds)
+      : { data: [], error: null };
+    if (profilesError) console.error('Failed to load message profiles', profilesError);
+    const profileById = new Map((profiles || []).map(profile => [profile.id, profile as Profile]));
+    if (isLive()) setMessages((data || []).map(message => ({ ...message, profile: profileById.get(message.sender_id) || null })));
   }
 
   useEffect(() => {
     if (!supabase || !session || !active) return;
     const client = supabase;
     let live = true;
-    void client.from('messages').select('*, profile:profiles(*)').eq('channel_id', active.id).order('created_at').then(({ data }) => {
-      if (live) setMessages(data || []);
-    });
+    void loadMessages(active.id, () => live);
     const channel = client.channel('messages:' + active.id).on('postgres_changes', {
-      event: '*', schema: 'public', table: 'messages', filter: `channel_id=eq.${active.id}`,
+      event: '*', schema: 'public', table: 'messages', filter: `conversation_id=eq.${active.id}`,
     }, () => {
-      void client.from('messages').select('*, profile:profiles(*)').eq('channel_id', active.id).order('created_at').then(({ data }) => {
-        if (live) setMessages(data || []);
-      });
+      void loadMessages(active.id, () => live);
     }).subscribe();
     return () => { live = false; void client.removeChannel(channel); };
   }, [session, active]);
@@ -150,39 +182,60 @@ function App() {
     if (!supabase || !active || !session || !draft.trim()) return;
     const body = draft.trim();
     setDraft('');
-    await supabase.from('messages').insert({ channel_id: active.id, user_id: session.user.id, body });
+    await supabase.from('messages').insert({ conversation_id: active.id, sender_id: session.user.id, body });
   }
 
-  async function createChannel(event: FormEvent) {
+  async function createConversation(event: FormEvent) {
     event.preventDefault();
     if (!supabase || !session || !modal) return;
+    setAuthError('');
     const form = new FormData(event.currentTarget as HTMLFormElement);
     const name = String(form.get('name') || '').trim();
-    const target = String(form.get('target') || '').trim().replace(/^@/, '').toLowerCase();
     try {
-      let memberIds = [session.user.id];
-      let channelName = name;
+      let conversationId: string;
       if (modal === 'dm') {
-        const { data, error } = await supabase.from('profiles').select('id,username,display_name').eq('username', target).single();
-        if (error || !data) throw new Error('No user found with that username.');
-        memberIds.push(data.id);
-        channelName = '';
+        const normalizedUsername = String(form.get('target') || '').trim().replace(/^@+/, '').toLowerCase();
+        const escapedUsername = normalizedUsername.replace(/[\\%_]/g, '\\$&');
+        const { data: targetProfile, error } = await supabase.from('profiles')
+          .select('id,username,display_name,updated_at').ilike('username', escapedUsername).limit(1).maybeSingle();
+        if (error) throw error;
+        if (!targetProfile) throw new Error('No user found with that username.');
+        if (targetProfile.id === session.user.id) throw new Error("You can't start a DM with yourself");
+        const { data, error: dmError } = await supabase.rpc('get_or_create_dm', { p_other_user_id: targetProfile.id });
+        if (dmError) throw dmError;
+        conversationId = data;
       } else {
-        const usernames = String(form.get('members') || '').split(',').map(value => value.trim().replace(/^@/, '').toLowerCase()).filter(Boolean);
+        const usernames = String(form.get('members') || '').split(',').map(value => value.trim().replace(/^@+/, '').toLowerCase()).filter(Boolean);
+        let memberIds = [session.user.id];
         if (usernames.length) {
-          const { data } = await supabase.from('profiles').select('id,username').in('username', usernames);
-          memberIds.push(...(data || []).map(person => person.id));
+          const { data, error } = await supabase.from('profiles').select('id,username,display_name,updated_at').in('username', usernames);
+          if (error) throw error;
+          memberIds = [...new Set([...memberIds, ...(data || []).map(person => person.id)])];
         }
+        const { data, error } = await supabase.rpc('create_group_chat', { p_name: name, p_member_ids: memberIds });
+        if (error) throw error;
+        conversationId = data;
       }
-      const { data: channelId, error } = await supabase.rpc('create_channel', {
-        p_type: modal === 'dm' ? 'dm' : 'group', p_name: channelName, p_member_ids: [...new Set(memberIds)],
-      });
-      if (error) throw error;
-      await loadChannels();
+      const list = await loadConversations();
       setModal(null);
-      setActive(channels.find(channel => channel.id === channelId) || null);
+      setActive(list.find(conversation => conversation.id === conversationId) || null);
     } catch (error: unknown) {
-      setAuthError(error instanceof Error ? error.message : 'Could not create chat.');
+      console.error('Failed to create conversation', error);
+      setAuthError(error instanceof Error ? error.message : (typeof error === 'object' && error && 'message' in error ? String(error.message) : String(error)));
+    }
+  }
+
+  async function leaveConversation() {
+    if (!supabase || !active || !active.is_group) return;
+    setChatError('');
+    try {
+      const { error } = await supabase.rpc('leave_conversation', { p_conversation_id: active.id });
+      if (error) throw error;
+      const nextConversations = await loadConversations();
+      setActive(nextConversations[0] || null);
+    } catch (error: unknown) {
+      console.error('Failed to leave conversation', error);
+      setChatError(error instanceof Error ? error.message : (typeof error === 'object' && error && 'message' in error ? String(error.message) : String(error)));
     }
   }
 
@@ -199,7 +252,7 @@ function App() {
       setAuthError('Display name must be 1–32 characters.');
       return;
     }
-    const { error } = await supabase.from('profiles').update({ username: normalized, display_name: displayName.trim() }).eq('id', session.user.id);
+    const { error } = await supabase.from('profiles').update({ username: normalized, display_name: displayName.trim(), updated_at: new Date().toISOString() }).eq('id', session.user.id);
     if (error) { setAuthError(error.message); return; }
     if (password) {
       const { error: passwordError } = await supabase.auth.updateUser({ password });
@@ -212,25 +265,26 @@ function App() {
   async function logout() {
     await supabase?.auth.signOut();
     setProfile(null);
-    setChannels([]);
+    setConversations([]);
     setActive(null);
   }
 
   if (!supabase) return <ConfigMissing />;
   if (!session) return <AuthScreen authMode={authMode} setAuthMode={setAuthMode} email={email} setEmail={setEmail} username={username} setUsername={setUsername} password={password} setPassword={setPassword} authError={authError} busy={busy} onSubmit={auth} onGoogle={google} clearError={() => setAuthError('')} />;
 
-  const groups = channels.filter(channel => channel.type === 'group');
-  const dms = channels.filter(channel => channel.type === 'dm');
-  const title = active?.type === 'dm'
+  const groups = conversations.filter(conversation => conversation.is_group);
+  const dms = conversations.filter(conversation => !conversation.is_group);
+  const title = active && !active.is_group
     ? (active.members || []).filter(member => member.user_id !== session.user.id).map(member => member.profile?.display_name || member.profile?.username).join(', ') || 'Direct message'
     : active?.name || 'Choose a channel';
   const openModal = (nextModal: Modal) => setModal(nextModal);
 
   return <div className="app-shell">
     <Sidebar groups={groups} dms={dms} active={active} profile={profile} userId={session.user.id} email={session.user.email} search={search} setSearch={setSearch} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} onSelect={setActive} onOpenModal={openModal} onLogout={logout} clearError={() => setAuthError('')} />
-    <MessagePane active={active} title={title} messages={messages} currentUserId={session.user.id} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} draft={draft} setDraft={setDraft} onSend={send} onNewChat={() => setModal(active?.type === 'group' ? 'group' : 'dm')} onNewGroup={() => setModal('group')} onNewDm={() => setModal('dm')} />
-    {modal && <ChatDialog modal={modal} setModal={setModal} username={username} setUsername={setUsername} displayName={displayName} setDisplayName={setDisplayName} password={password} setPassword={setPassword} authError={authError} onSaveSettings={saveSettings} onCreateChannel={createChannel} />}
+    <MessagePane active={active} title={title} messages={messages} currentUserId={session.user.id} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} draft={draft} setDraft={setDraft} onSend={send} onNewChat={() => setModal(active?.is_group ? 'group' : 'dm')} onNewGroup={() => setModal('group')} onNewDm={() => setModal('dm')} onLeaveGroup={leaveConversation} chatError={chatError} />
+    {modal && <ChatDialog modal={modal} setModal={setModal} username={username} setUsername={setUsername} displayName={displayName} setDisplayName={setDisplayName} password={password} setPassword={setPassword} authError={authError} onSaveSettings={saveSettings} onCreateConversation={createConversation} />}
   </div>;
 }
 
 export default App;
+
